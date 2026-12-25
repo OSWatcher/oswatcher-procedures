@@ -308,6 +308,16 @@ class TreeDiffRecursiveProcedureTest {
 
             assertThat(diffHashes(session, "dup1", "dup2")).containsExactly("UNCHANGED dup_b dup_b", "MOD dup_a dup_c");
             assertThat(diffHashes(session, "dup1", "dup3")).containsExactly("UNCHANGED dup_b dup_b", "DEL dup_a -");
+
+            // No identical node: paired in hash order, whatever the order the relationships were created in
+            session.run("""
+                    CREATE (old:Blob {hash: 'dup4'}), (new:Blob {hash: 'dup5'})
+                    CREATE (old)-[:HAS_STRUCT {name: 'context'}]->(:Struct {hash: 'dup_d'})
+                    CREATE (old)-[:HAS_STRUCT {name: 'context'}]->(:Struct {hash: 'dup_e'})
+                    CREATE (new)-[:HAS_STRUCT {name: 'context'}]->(:Struct {hash: 'dup_g'})
+                    CREATE (new)-[:HAS_STRUCT {name: 'context'}]->(:Struct {hash: 'dup_f'})
+                    """).consume();
+            assertThat(diffHashes(session, "dup4", "dup5")).containsExactly("MOD dup_d dup_f", "MOD dup_e dup_g");
         }
     }
 
