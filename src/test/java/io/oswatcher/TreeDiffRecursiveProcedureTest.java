@@ -274,6 +274,24 @@ class TreeDiffRecursiveProcedureTest {
         }
     }
 
+    @Test
+    void paths_keepRegistryNamesUnchanged() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            var names = List.of("", "a\0b", "http://x", "http://x/");
+            session.run("""
+                    CREATE (:WinRegKey {hash: 'names_old'}), (:WinRegKey {hash: 'names_new'})
+                           -[:HAS_CHILD {name: 'key'}]->(k:WinRegKey {hash: 'names_key'})
+                    WITH k UNWIND $names AS name
+                    CREATE (k)-[:HAS_CHILD {name: name}]->(:WinRegValue {hash: 'names_' + name})
+                    """, Map.of("names", names)).consume();
+
+            assertThat(diffTypes(session, "WinRegKey", "names_old", "names_new", List.of("WinRegValue")))
+                    .containsExactlyElementsOf(names.stream().map(name -> "NEW WinRegValue /key/" + name).toList());
+        }
+    }
+
     private static List<String> diffTypes(Session session, String base, String diffee) {
         return diffTypes(session, "Tree", base, diffee, List.of("Blob"));
     }
