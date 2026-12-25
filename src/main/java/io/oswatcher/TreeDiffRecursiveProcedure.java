@@ -84,52 +84,66 @@ public class TreeDiffRecursiveProcedure {
             return;
         }
 
-        Map<String, NodeInfo> baseEntries = base != null ? collectNodeInfo(base, filter) : new HashMap<>();
-        Map<String, NodeInfo> diffeeEntries = diffee != null ? collectNodeInfo(diffee, filter) : new HashMap<>();
+        Map<String, List<NodeInfo>> baseEntries = base != null ? collectNodeInfo(base, filter) : new HashMap<>();
+        Map<String, List<NodeInfo>> diffeeEntries = diffee != null ? collectNodeInfo(diffee, filter) : new HashMap<>();
 
         // Create a TreeSet to store all keys in sorted order
         Set<String> allKeys = new TreeSet<>(baseEntries.keySet());
         allKeys.addAll(diffeeEntries.keySet());
 
         for (String name : allKeys) {
-            NodeInfo baseInfo = baseEntries.get(name);
-            NodeInfo diffeeInfo = diffeeEntries.get(name);
             // Not java.nio.file.Paths: registry names are free text, and it would alter "http://x/" or reject a NUL
             String currentPath = path.endsWith("/") ? path + name : path + "/" + name;
+            List<NodeInfo> baseInfos = baseEntries.getOrDefault(name, List.of());
+            List<NodeInfo> diffeeInfos = new ArrayList<>(diffeeEntries.getOrDefault(name, List.of()));
 
-            if (baseInfo == null || diffeeInfo == null || !baseInfo.label.equals(diffeeInfo.label)) {
-                // A different label is a replaced node: the old one is gone, the new one appeared
-                if (baseInfo != null) {
+            // A name can repeat (two structs called "context"): pair identical nodes first, then nodes of one label.
+            // What is left has no counterpart: added, removed, or replaced by a node of another label
+            List<NodeInfo> changed = new ArrayList<>();
+            for (NodeInfo baseInfo : baseInfos) {
+                NodeInfo same = takeMatch(diffeeInfos, baseInfo, true);
+                if (same == null) {
+                    changed.add(baseInfo);
+                } else if (shouldIncludeStatus(DiffStatus.UNCHANGED, statusFilter)) {
+                    // No recursion needed - children are guaranteed identical by hash
+                    results.add(new DiffResult("UNCHANGED", baseInfo.label, currentPath, baseInfo.properties,
+                            same.properties));
+                }
+            }
+            for (NodeInfo baseInfo : changed) {
+                NodeInfo diffeeInfo = takeMatch(diffeeInfos, baseInfo, false);
+                if (diffeeInfo == null) {
                     diffOneSide(DiffStatus.DEL, baseInfo, currentPath, depth, maxDepth, withIntermediates, filter,
                             statusFilter, results);
+                    continue;
                 }
-                if (diffeeInfo != null) {
-                    diffOneSide(DiffStatus.NEW, diffeeInfo, currentPath, depth, maxDepth, withIntermediates, filter,
-                            statusFilter, results);
+                boolean recurse = canRecurse(depth, maxDepth) && isRecursableLabel(baseInfo.label);
+                if ((withIntermediates || !recurse) && shouldIncludeStatus(DiffStatus.MOD, statusFilter)) {
+                    results.add(new DiffResult("MOD", baseInfo.label, currentPath, baseInfo.properties,
+                            diffeeInfo.properties));
                 }
-            } else if (!baseInfo.hash.equals(diffeeInfo.hash)) {
-                if (canRecurse(depth, maxDepth) && isRecursableLabel(baseInfo.label)) {
-                    if (withIntermediates && shouldIncludeStatus(DiffStatus.MOD, statusFilter)) {
-                        results.add(new DiffResult("MOD", baseInfo.label, currentPath, baseInfo.properties,
-                                diffeeInfo.properties));
-                    }
+                if (recurse) {
                     diffRecursive(baseInfo.label, baseInfo.hash, diffeeInfo.hash, currentPath, depth + 1, maxDepth,
-                            withIntermediates, filter, statusFilter,
-                            results);
-                } else if (shouldIncludeStatus(DiffStatus.MOD, statusFilter)) {
-                    results.add(
-                            new DiffResult("MOD", baseInfo.label, currentPath, baseInfo.properties,
-                                    diffeeInfo.properties));
+                            withIntermediates, filter, statusFilter, results);
                 }
-            } else {
-                // UNCHANGED case - node exists in both with identical hash
-                if (shouldIncludeStatus(DiffStatus.UNCHANGED, statusFilter)) {
-                    results.add(new DiffResult("UNCHANGED", baseInfo.label, currentPath,
-                            baseInfo.properties, diffeeInfo.properties));
-                }
-                // No recursion needed - children are guaranteed identical by hash
+            }
+            for (NodeInfo diffeeInfo : diffeeInfos) {
+                diffOneSide(DiffStatus.NEW, diffeeInfo, currentPath, depth, maxDepth, withIntermediates, filter,
+                        statusFilter, results);
             }
         }
+    }
+
+    // Removes and returns the first candidate with the same label, and the same hash if asked
+    private static NodeInfo takeMatch(List<NodeInfo> candidates, NodeInfo info, boolean sameHash) {
+        for (Iterator<NodeInfo> it = candidates.iterator(); it.hasNext();) {
+            NodeInfo candidate = it.next();
+            if (candidate.label.equals(info.label) && (!sameHash || candidate.hash.equals(info.hash))) {
+                it.remove();
+                return candidate;
+            }
+        }
+        return null;
     }
 
     // Reports a node that exists on one side only, with its descendants
@@ -216,8 +230,8 @@ public class TreeDiffRecursiveProcedure {
         return statusFilter.isEmpty() || statusFilter.contains(status);
     }
 
-    private Map<String, NodeInfo> collectNodeInfo(Node root, List<String> filter) {
-        Map<String, NodeInfo> info = new HashMap<>();
+    private Map<String, List<NodeInfo>> collectNodeInfo(Node root, List<String> filter) {
+        Map<String, List<NodeInfo>> info = new HashMap<>();
         for (Relationship r : root.getRelationships(Direction.OUTGOING)) {
             if (!r.hasProperty("name")) {
                 continue; // not a child entry, e.g. Blob -> MimeType
@@ -228,7 +242,7 @@ public class TreeDiffRecursiveProcedure {
 
                 if (filter.isEmpty() || filter.contains(childLabel)) {
                     String name = (String) r.getProperty("name");
-                    info.put(name, new NodeInfo(
+                    info.computeIfAbsent(name, key -> new ArrayList<>(1)).add(new NodeInfo(
                             child,
                             childLabel,
                             (String) child.getProperty("hash"),
@@ -240,6 +254,10 @@ public class TreeDiffRecursiveProcedure {
                         ", Relationship type: " + r.getType().name() +
                         ", Child node: " + child);
             }
+        }
+        // Relationship order is arbitrary: sort so that the same two nodes always give the same diff
+        for (List<NodeInfo> sameName : info.values()) {
+            sameName.sort(Comparator.comparing((NodeInfo node) -> node.hash).thenComparing(node -> node.label));
         }
         return info;
     }
