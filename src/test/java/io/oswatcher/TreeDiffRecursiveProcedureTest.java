@@ -11,8 +11,10 @@ import org.neo4j.driver.GraphDatabase;
 import org.neo4j.driver.Record;
 import org.neo4j.driver.Session;
 import org.neo4j.driver.Values;
+import org.neo4j.graphdb.Label;
 import org.neo4j.harness.Neo4j;
 import org.neo4j.harness.Neo4jBuilders;
+import org.neo4j.logging.NullLog;
 
 import java.util.Collections;
 import java.util.List;
@@ -357,6 +359,27 @@ class TreeDiffRecursiveProcedureTest {
 
             assertThat(diffTypes(session, null, "order"))
                     .containsExactly("NEW Blob /a/y", "NEW Blob /a/z", "NEW Blob /b", "NEW Blob /c");
+        }
+    }
+
+    @Test
+    void rows_areReadOnlyWhenConsumed() {
+        var db = embeddedDatabaseServer.defaultDatabaseService();
+        db.executeTransactionally("""
+                CREATE (root:Tree {hash: 'lazy'}), (root)-[:HAS_CHILD_BLOB {name: 'a'}]->(:Blob {hash: 'lazy_a'}),
+                       (root)-[:HAS_CHILD_BLOB {name: 'b'}]->(:Blob {hash: 'lazy_b'})
+                """);
+        try (var tx = db.beginTx()) {
+            var procedure = new TreeDiffRecursiveProcedure();
+            procedure.tx = tx;
+            procedure.log = NullLog.getInstance();
+            var rows = procedure.diffTreesRecursive("Tree", null, "lazy", "/", List.of(), -1, false, List.of())
+                    .iterator();
+            assertThat(rows.next().path).isEqualTo("/a");
+
+            // A row already built would not see this
+            tx.findNode(Label.label("Blob"), "hash", "lazy_b").setProperty("changed", true);
+            assertThat(rows.next().new_props).containsEntry("changed", true);
         }
     }
 
