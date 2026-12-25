@@ -76,8 +76,8 @@ public class TreeDiffRecursiveProcedure {
             long maxDepth, boolean withIntermediates, List<String> filter, Set<DiffStatus> statusFilter,
             List<DiffResult> results) {
 
-        Node base = baseHash != null ? tx.findNode(Label.label(parentLabel), "hash", baseHash) : null;
-        Node diffee = diffeeHash != null ? tx.findNode(Label.label(parentLabel), "hash", diffeeHash) : null;
+        Node base = findNode(parentLabel, baseHash);
+        Node diffee = findNode(parentLabel, diffeeHash);
 
         if (base == null && diffee == null) {
             log.warn("Both base and diffee nodes are null for path: " + path);
@@ -147,6 +147,18 @@ public class TreeDiffRecursiveProcedure {
         }
     }
 
+    // A null hash means the node is absent on that side; a hash that matches nothing is a caller error
+    private Node findNode(String label, String hash) {
+        if (hash == null) {
+            return null;
+        }
+        Node node = tx.findNode(Label.label(label), "hash", hash);
+        if (node == null) {
+            throw new IllegalArgumentException("No " + label + " node with hash " + hash);
+        }
+        return node;
+    }
+
     private boolean canRecurse(int currentDepth, long maxDepth) {
         // maxDepth semantics (shifted by 1):
         // 0 = compare nodes themselves (handled at entry, never reaches here)
@@ -165,8 +177,8 @@ public class TreeDiffRecursiveProcedure {
             String path, Set<DiffStatus> statusFilter) {
         List<DiffResult> results = new ArrayList<>();
 
-        Node base = baseHash != null ? tx.findNode(Label.label(parentLabel), "hash", baseHash) : null;
-        Node diffee = diffeeHash != null ? tx.findNode(Label.label(parentLabel), "hash", diffeeHash) : null;
+        Node base = findNode(parentLabel, baseHash);
+        Node diffee = findNode(parentLabel, diffeeHash);
 
         if (base == null && diffee == null) {
             log.warn("Both base and diffee leaf nodes are null for path: " + path);

@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class TreeDiffRecursiveProcedureTest {
@@ -214,6 +215,24 @@ class TreeDiffRecursiveProcedureTest {
 
             assertThat(diffTypes(session, "type_dir", "type_file")).containsExactly("DEL Blob /bin/ls", "NEW Blob /bin");
             assertThat(diffTypes(session, "type_file", "type_dir")).containsExactly("DEL Blob /bin", "NEW Blob /bin/ls");
+        }
+    }
+
+    @Test
+    void unknownHash_fails() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            session.run("CREATE (:Tree {hash: 'known'})-[:HAS_CHILD_BLOB {name: 'f'}]->(:Blob {hash: 'known_f'})")
+                    .consume();
+
+            for (int maxDepth : new int[] { 0, -1 }) {
+                assertThatThrownBy(() -> session.run("""
+                        CALL oswatcher.diffTreesRecursive('Tree', 'typo', 'known', '/', ['Blob'], $maxDepth, false, [])
+                        """, Map.of("maxDepth", maxDepth)).consume())
+                        .as("max_depth " + maxDepth)
+                        .hasMessageContaining("No Tree node with hash typo");
+            }
         }
     }
 
