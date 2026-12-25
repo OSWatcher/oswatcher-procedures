@@ -45,7 +45,7 @@ YIELD status, type, path, old_props, new_props
 | Value | Meaning
 
 | `NEW`       | Node exists only in diffee
-| `MOD`       | Node exists in both with different hash
+| `MOD`       | Node exists in both with the same label and a different hash. A changed label (directory replaced by a file) is a `DEL` plus a `NEW`
 | `DEL`       | Node exists only in base
 | `UNCHANGED` | Node exists in both with same hash (opt-in only)
 |===

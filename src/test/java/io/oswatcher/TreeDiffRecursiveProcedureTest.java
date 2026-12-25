@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.neo4j.driver.GraphDatabase;
 import org.neo4j.driver.Record;
+import org.neo4j.driver.Session;
 import org.neo4j.harness.Neo4j;
 import org.neo4j.harness.Neo4jBuilders;
 
@@ -197,5 +198,30 @@ class TreeDiffRecursiveProcedureTest {
 
             assertThat(records).isEmpty();
         }
+    }
+
+    @Test
+    void diffTrees_directoryReplacedByFile_reportsBothSides() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            // usr-merge: /bin is a directory on one side and a symlink (Blob) on the other
+            session.run("""
+                    CREATE (:Tree {hash: 'type_dir'})-[:HAS_CHILD_TREE {name: 'bin'}]->(:Tree {hash: 'type_bin'})
+                               -[:HAS_CHILD_BLOB {name: 'ls'}]->(:Blob {hash: 'type_ls'}),
+                           (:Tree {hash: 'type_file'})-[:HAS_CHILD_BLOB {name: 'bin'}]->(:Blob {hash: 'type_link'})
+                    """).consume();
+
+            assertThat(diffTypes(session, "type_dir", "type_file")).containsExactly("DEL Blob /bin/ls", "NEW Blob /bin");
+            assertThat(diffTypes(session, "type_file", "type_dir")).containsExactly("DEL Blob /bin", "NEW Blob /bin/ls");
+        }
+    }
+
+    private static List<String> diffTypes(Session session, String base, String diffee) {
+        return session.run("""
+                CALL oswatcher.diffTreesRecursive('Tree', $base, $diffee, '/', ['Blob'], -1, false, [])
+                YIELD status, type, path
+                RETURN status + ' ' + type + ' ' + path AS row
+                """, Map.of("base", base, "diffee", diffee)).list(r -> r.get("row").asString());
     }
 }
