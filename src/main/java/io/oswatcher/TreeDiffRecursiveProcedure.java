@@ -43,7 +43,11 @@ public class TreeDiffRecursiveProcedure {
             @Name(value = "with_intermediates", defaultValue = "false") boolean withIntermediates,
             @Name(value = "status_filter", defaultValue = "[]") List<String> statusFilter) {
 
-        List<String> effectiveFilter = (filter != null) ? filter : Collections.emptyList();
+        // Empty means "all children"; otherwise the parent label is needed for recursion to go deeper
+        List<String> effectiveFilter = filter != null ? new ArrayList<>(filter) : new ArrayList<>();
+        if (!effectiveFilter.isEmpty()) {
+            effectiveFilter.add(parentLabel);
+        }
 
         // Validate and convert status_filter to Set<DiffStatus>
         Set<DiffStatus> effectiveStatusFilter = new HashSet<>();
@@ -59,9 +63,6 @@ public class TreeDiffRecursiveProcedure {
         if (maxDepth == 0) {
             return diffLeafNodes(parentLabel, baseHash, diffeeHash, basePath, effectiveStatusFilter).stream();
         }
-
-        // filter should contain the parent label
-        effectiveFilter.add(parentLabel);
 
         List<DiffResult> results = new ArrayList<>();
         diffRecursive(parentLabel, baseHash, diffeeHash, basePath, 0, maxDepth, withIntermediates, effectiveFilter,
@@ -218,6 +219,9 @@ public class TreeDiffRecursiveProcedure {
     private Map<String, NodeInfo> collectNodeInfo(Node root, List<String> filter) {
         Map<String, NodeInfo> info = new HashMap<>();
         for (Relationship r : root.getRelationships(Direction.OUTGOING)) {
+            if (!r.hasProperty("name")) {
+                continue; // not a child entry, e.g. Blob -> MimeType
+            }
             Node child = r.getEndNode();
             try {
                 String childLabel = child.getLabels().iterator().next().name();
