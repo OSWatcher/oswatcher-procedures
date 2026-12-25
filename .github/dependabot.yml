@@ -6,3 +6,7 @@ updates:
       interval: weekly
       time: "04:00"
     open-pull-requests-limit: 10
+    ignore:
+      # Test-only; 5.28 and later cannot connect to the 5.26 neo4j-harness
+      - dependency-name: "org.neo4j.driver:neo4j-java-driver"
+        versions: [">=5.28"]

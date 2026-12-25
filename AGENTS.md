@@ -8,8 +8,8 @@ Requires JDK 17 or later. `./mvnw` downloads Maven. There are no environment var
 
 | Command | Notes |
 |---|---|
-| `./mvnw clean package` | Tests, then `target/oswatcher-procedures-<version>.jar` |
-| `./mvnw clean package -DskipTests` | JAR only. This is what CI and the Dockerfile run, so **CI runs no tests** |
+| `./mvnw clean package` | Tests, then `target/oswatcher-procedures-<version>.jar`. This is what CI runs |
+| `./mvnw clean package -DskipTests` | JAR only. This is what the Dockerfile runs |
 | `./mvnw test` | Tests only. They start an embedded Neo4j (`neo4j-harness`); no Docker or database needed |
 
 `pom.xml` builds against Neo4j 5.26, the version the Compose stack runs.
@@ -20,7 +20,7 @@ The Docker image only holds the JAR and copies it to `/plugin` when run. The Com
 as Neo4j's plugin directory: [`../oswatcher/AGENTS.md`](../oswatcher/AGENTS.md) (repo
 `OSWatcher/oswatcher`). Neo4j loads plugins at startup, so restart it after replacing the JAR.
 
-CI publishes `ghcr.io/oswatcher/oswatcher-procedures`: `latest` from `master`, plus version tags from
+CI runs the tests, then publishes `ghcr.io/oswatcher/oswatcher-procedures`: `latest` from `master`, plus version tags from
 `v*` git tags.
 
 ## Procedures
