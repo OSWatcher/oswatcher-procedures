@@ -96,29 +96,17 @@ public class TreeDiffRecursiveProcedure {
             NodeInfo diffeeInfo = diffeeEntries.get(name);
             String currentPath = Paths.get(path, name).toString();
 
-            if (baseInfo == null && diffeeInfo != null) {
-                if (canRecurse(depth, maxDepth) && isRecursableLabel(diffeeInfo.label)) {
-                    if (withIntermediates && shouldIncludeStatus(DiffStatus.NEW, statusFilter)) {
-                        results.add(new DiffResult("NEW", diffeeInfo.label, currentPath, null, diffeeInfo.properties));
-                    }
-                    diffRecursive(diffeeInfo.label, null, diffeeInfo.hash, currentPath, depth + 1, maxDepth,
-                            withIntermediates, filter, statusFilter,
-                            results);
-                } else if (shouldIncludeStatus(DiffStatus.NEW, statusFilter)) {
-                    results.add(new DiffResult("NEW", diffeeInfo.label, currentPath, null, diffeeInfo.properties));
+            if (baseInfo == null || diffeeInfo == null || !baseInfo.label.equals(diffeeInfo.label)) {
+                // A different label is a replaced node: the old one is gone, the new one appeared
+                if (baseInfo != null) {
+                    diffOneSide(DiffStatus.DEL, baseInfo, currentPath, depth, maxDepth, withIntermediates, filter,
+                            statusFilter, results);
                 }
-            } else if (baseInfo != null && diffeeInfo == null) {
-                if (canRecurse(depth, maxDepth) && isRecursableLabel(baseInfo.label)) {
-                    if (withIntermediates && shouldIncludeStatus(DiffStatus.DEL, statusFilter)) {
-                        results.add(new DiffResult("DEL", baseInfo.label, currentPath, baseInfo.properties, null));
-                    }
-                    diffRecursive(baseInfo.label, baseInfo.hash, null, currentPath, depth + 1, maxDepth,
-                            withIntermediates,
-                            filter, statusFilter, results);
-                } else if (shouldIncludeStatus(DiffStatus.DEL, statusFilter)) {
-                    results.add(new DiffResult("DEL", baseInfo.label, currentPath, baseInfo.properties, null));
+                if (diffeeInfo != null) {
+                    diffOneSide(DiffStatus.NEW, diffeeInfo, currentPath, depth, maxDepth, withIntermediates, filter,
+                            statusFilter, results);
                 }
-            } else if (baseInfo != null && diffeeInfo != null && !baseInfo.hash.equals(diffeeInfo.hash)) {
+            } else if (!baseInfo.hash.equals(diffeeInfo.hash)) {
                 if (canRecurse(depth, maxDepth) && isRecursableLabel(baseInfo.label)) {
                     if (withIntermediates && shouldIncludeStatus(DiffStatus.MOD, statusFilter)) {
                         results.add(new DiffResult("MOD", baseInfo.label, currentPath, baseInfo.properties,
@@ -132,7 +120,7 @@ public class TreeDiffRecursiveProcedure {
                             new DiffResult("MOD", baseInfo.label, currentPath, baseInfo.properties,
                                     diffeeInfo.properties));
                 }
-            } else if (baseInfo != null && diffeeInfo != null && baseInfo.hash.equals(diffeeInfo.hash)) {
+            } else {
                 // UNCHANGED case - node exists in both with identical hash
                 if (shouldIncludeStatus(DiffStatus.UNCHANGED, statusFilter)) {
                     results.add(new DiffResult("UNCHANGED", baseInfo.label, currentPath,
@@ -140,6 +128,22 @@ public class TreeDiffRecursiveProcedure {
                 }
                 // No recursion needed - children are guaranteed identical by hash
             }
+        }
+    }
+
+    // Reports a node that exists on one side only, with its descendants
+    private void diffOneSide(DiffStatus status, NodeInfo info, String path, int depth, long maxDepth,
+            boolean withIntermediates, List<String> filter, Set<DiffStatus> statusFilter, List<DiffResult> results) {
+        boolean deleted = status == DiffStatus.DEL;
+        boolean recurse = canRecurse(depth, maxDepth) && isRecursableLabel(info.label);
+
+        if ((withIntermediates || !recurse) && shouldIncludeStatus(status, statusFilter)) {
+            results.add(new DiffResult(status.name(), info.label, path, deleted ? info.properties : null,
+                    deleted ? null : info.properties));
+        }
+        if (recurse) {
+            diffRecursive(info.label, deleted ? info.hash : null, deleted ? null : info.hash, path, depth + 1, maxDepth,
+                    withIntermediates, filter, statusFilter, results);
         }
     }
 
