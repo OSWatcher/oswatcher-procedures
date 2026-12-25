@@ -1,9 +1,9 @@
 = OSWatcher Procedures
 :repo: https://github.com/OSWatcher/oswatcher-procedures
 
-Custom Neo4j stored procedures for https://github.com/OSWatcher[OSWatcher] — recursive tree diffing over the merkle graph.
+Custom Neo4j stored procedure for https://github.com/OSWatcher[OSWatcher] — recursive tree diffing over the merkle graph.
 
-These procedures are deployed as a JAR plugin into Neo4j and power the diff engine used by https://github.com/OSWatcher/neogit[neogit] and https://github.com/OSWatcher/oswatcher-plugins[oswatcher-plugins].
+It is deployed as a JAR plugin into Neo4j and powers the diffs served by https://github.com/OSWatcher/graphql-api[graphql-api].
 
 == Procedures
 
@@ -75,14 +75,14 @@ YIELD status, path
 
 == Building
 
-Requires Java 17 and Maven 3.9+.
+Requires JDK 17 or later. `./mvnw` downloads Maven.
 
 [source,bash]
 ----
 ./mvnw clean package
 ----
 
-This produces `target/oswatcher-procedures-1.0.0.jar`. Deploy it to the `plugins/` directory of your Neo4j instance and restart.
+This produces `target/oswatcher-procedures-<version>.jar`, where `<version>` is the one in link:pom.xml[pom.xml]. Deploy it to the `plugins/` directory of your Neo4j instance and restart.
 
 == Deployment
 
