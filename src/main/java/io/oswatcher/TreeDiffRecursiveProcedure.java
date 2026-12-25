@@ -135,7 +135,9 @@ public class TreeDiffRecursiveProcedure {
     private void diffOneSide(DiffStatus status, NodeInfo info, String path, int depth, long maxDepth,
             boolean withIntermediates, List<String> filter, Set<DiffStatus> statusFilter, List<DiffResult> results) {
         boolean deleted = status == DiffStatus.DEL;
-        boolean recurse = canRecurse(depth, maxDepth) && isRecursableLabel(info.label);
+        // An empty directory or registry key has no descendant to stand for it, so it is reported itself
+        boolean recurse = canRecurse(depth, maxDepth) && isRecursableLabel(info.label)
+                && info.node.hasRelationship(Direction.OUTGOING);
 
         if ((withIntermediates || !recurse) && shouldIncludeStatus(status, statusFilter)) {
             results.add(new DiffResult(status.name(), info.label, path, deleted ? info.properties : null,
@@ -169,8 +171,7 @@ public class TreeDiffRecursiveProcedure {
     }
 
     private boolean isRecursableLabel(String type) {
-        return "Tree".equals(type) || "WinRegKey".equals(type) || "Struct".equals(type)
-                || "StructField".equals(type);
+        return "Tree".equals(type) || "WinRegKey".equals(type) || "Struct".equals(type);
     }
 
     private List<DiffResult> diffLeafNodes(String parentLabel, String baseHash, String diffeeHash,
@@ -224,6 +225,7 @@ public class TreeDiffRecursiveProcedure {
                 if (filter.isEmpty() || filter.contains(childLabel)) {
                     String name = (String) r.getProperty("name");
                     info.put(name, new NodeInfo(
+                            child,
                             childLabel,
                             (String) child.getProperty("hash"),
                             child.getAllProperties()));
@@ -239,11 +241,13 @@ public class TreeDiffRecursiveProcedure {
     }
 
     private static class NodeInfo {
+        Node node;
         String label;
         String hash;
         Map<String, Object> properties;
 
-        NodeInfo(String type, String hash, Map<String, Object> properties) {
+        NodeInfo(Node node, String type, String hash, Map<String, Object> properties) {
+            this.node = node;
             this.label = type;
             this.hash = hash;
             this.properties = properties;
