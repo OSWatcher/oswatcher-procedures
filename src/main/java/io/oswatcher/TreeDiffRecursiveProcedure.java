@@ -257,7 +257,7 @@ public class TreeDiffRecursiveProcedure {
         }
         // Relationship order is arbitrary: sort so that the same two nodes always give the same diff
         for (List<NodeInfo> sameName : info.values()) {
-            sameName.sort(Comparator.comparing(node -> node.hash));
+            sameName.sort(Comparator.comparing((NodeInfo node) -> node.hash).thenComparing(node -> node.label));
         }
         return info;
     }
