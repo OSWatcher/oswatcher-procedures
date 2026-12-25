@@ -7,7 +7,9 @@ import org.neo4j.graphdb.*;
 import org.neo4j.procedure.*;
 import org.neo4j.logging.Log;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 enum DiffStatus {
     NEW, MOD, DEL, UNCHANGED;
@@ -63,27 +65,43 @@ public class TreeDiffRecursiveProcedure {
             return diffLeafNodes(parentLabel, baseHash, diffeeHash, basePath, effectiveStatusFilter).stream();
         }
 
-        List<DiffResult> results = new ArrayList<>();
-        diffRecursive(parentLabel, baseHash, diffeeHash, basePath, 0, maxDepth, withIntermediates, effectiveFilter,
-                effectiveStatusFilter, results);
-
-        log.info("Diff process completed. Total results: " + results.size());
-
-        return results.stream();
-    }
-
-    private void diffRecursive(String parentLabel, String baseHash, String diffeeHash, String path, int depth,
-            long maxDepth, boolean withIntermediates, List<String> filter, Set<DiffStatus> statusFilter,
-            List<DiffResult> results) {
-
         Node base = findNode(parentLabel, baseHash);
         Node diffee = findNode(parentLabel, diffeeHash);
-
         if (base == null && diffee == null) {
-            log.warn("Both base and diffee nodes are null for path: " + path);
-            return;
+            log.warn("Both base and diffee nodes are null for path: " + basePath);
+            return Stream.empty();
         }
 
+        // Depth-first walk that computes one row at a time. Diffs of whole images have hundreds of thousands of rows:
+        // they must not be held in memory, and the depth of the tree must not be limited by the Java stack.
+        Deque<Change> pending = new ArrayDeque<>();
+        pushChildren(pending, base, diffee, basePath, 1, effectiveFilter);
+        return StreamSupport.stream(new Spliterators.AbstractSpliterator<DiffResult>(Long.MAX_VALUE,
+                Spliterator.ORDERED | Spliterator.NONNULL) {
+            @Override
+            public boolean tryAdvance(Consumer<? super DiffResult> action) {
+                while (!pending.isEmpty()) {
+                    Change change = pending.pop();
+                    boolean recurse = shouldRecurse(change, maxDepth);
+                    if (recurse) {
+                        pushChildren(pending, change.base, change.diffee, change.path, change.depth + 1,
+                                effectiveFilter);
+                    }
+                    if ((withIntermediates || !recurse) && shouldIncludeStatus(change.status, effectiveStatusFilter)) {
+                        action.accept(new DiffResult(change.status.name(), change.label, change.path,
+                                change.base != null ? change.base.getAllProperties() : null,
+                                change.diffee != null ? change.diffee.getAllProperties() : null));
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }, false);
+    }
+
+    // Pairs the children of two nodes (either may be null) and pushes them so that they pop in name order
+    private void pushChildren(Deque<Change> pending, Node base, Node diffee, String path, int depth,
+            List<String> filter) {
         Map<String, List<NodeInfo>> baseEntries = base != null ? collectNodeInfo(base, filter) : new HashMap<>();
         Map<String, List<NodeInfo>> diffeeEntries = diffee != null ? collectNodeInfo(diffee, filter) : new HashMap<>();
 
@@ -91,6 +109,7 @@ public class TreeDiffRecursiveProcedure {
         Set<String> allKeys = new TreeSet<>(baseEntries.keySet());
         allKeys.addAll(diffeeEntries.keySet());
 
+        List<Change> changes = new ArrayList<>();
         for (String name : allKeys) {
             // Not java.nio.file.Paths: registry names are free text, and it would alter "http://x/" or reject a NUL
             String currentPath = path.endsWith("/") ? path + name : path + "/" + name;
@@ -104,33 +123,24 @@ public class TreeDiffRecursiveProcedure {
                 NodeInfo same = takeMatch(diffeeInfos, baseInfo, true);
                 if (same == null) {
                     changed.add(baseInfo);
-                } else if (shouldIncludeStatus(DiffStatus.UNCHANGED, statusFilter)) {
-                    // No recursion needed - children are guaranteed identical by hash
-                    results.add(new DiffResult("UNCHANGED", baseInfo.label, currentPath, baseInfo.properties,
-                            same.properties));
+                } else {
+                    changes.add(new Change(DiffStatus.UNCHANGED, baseInfo.label, baseInfo.node, same.node, currentPath,
+                            depth));
                 }
             }
             for (NodeInfo baseInfo : changed) {
                 NodeInfo diffeeInfo = takeMatch(diffeeInfos, baseInfo, false);
-                if (diffeeInfo == null) {
-                    diffOneSide(DiffStatus.DEL, baseInfo, currentPath, depth, maxDepth, withIntermediates, filter,
-                            statusFilter, results);
-                    continue;
-                }
-                boolean recurse = canRecurse(depth, maxDepth) && isRecursableLabel(baseInfo.label);
-                if ((withIntermediates || !recurse) && shouldIncludeStatus(DiffStatus.MOD, statusFilter)) {
-                    results.add(new DiffResult("MOD", baseInfo.label, currentPath, baseInfo.properties,
-                            diffeeInfo.properties));
-                }
-                if (recurse) {
-                    diffRecursive(baseInfo.label, baseInfo.hash, diffeeInfo.hash, currentPath, depth + 1, maxDepth,
-                            withIntermediates, filter, statusFilter, results);
-                }
+                changes.add(diffeeInfo == null
+                        ? new Change(DiffStatus.DEL, baseInfo.label, baseInfo.node, null, currentPath, depth)
+                        : new Change(DiffStatus.MOD, baseInfo.label, baseInfo.node, diffeeInfo.node, currentPath,
+                                depth));
             }
             for (NodeInfo diffeeInfo : diffeeInfos) {
-                diffOneSide(DiffStatus.NEW, diffeeInfo, currentPath, depth, maxDepth, withIntermediates, filter,
-                        statusFilter, results);
+                changes.add(new Change(DiffStatus.NEW, diffeeInfo.label, null, diffeeInfo.node, currentPath, depth));
             }
+        }
+        for (int i = changes.size() - 1; i >= 0; i--) {
+            pending.push(changes.get(i));
         }
     }
 
@@ -146,24 +156,6 @@ public class TreeDiffRecursiveProcedure {
         return null;
     }
 
-    // Reports a node that exists on one side only, with its descendants
-    private void diffOneSide(DiffStatus status, NodeInfo info, String path, int depth, long maxDepth,
-            boolean withIntermediates, List<String> filter, Set<DiffStatus> statusFilter, List<DiffResult> results) {
-        boolean deleted = status == DiffStatus.DEL;
-        // An empty directory or registry key has no descendant to stand for it, so it is reported itself
-        boolean recurse = canRecurse(depth, maxDepth) && isRecursableLabel(info.label)
-                && info.node.hasRelationship(Direction.OUTGOING);
-
-        if ((withIntermediates || !recurse) && shouldIncludeStatus(status, statusFilter)) {
-            results.add(new DiffResult(status.name(), info.label, path, deleted ? info.properties : null,
-                    deleted ? null : info.properties));
-        }
-        if (recurse) {
-            diffRecursive(info.label, deleted ? info.hash : null, deleted ? null : info.hash, path, depth + 1, maxDepth,
-                    withIntermediates, filter, statusFilter, results);
-        }
-    }
-
     // A null hash means the node is absent on that side; a hash that matches nothing is a caller error
     private Node findNode(String label, String hash) {
         if (hash == null) {
@@ -176,13 +168,18 @@ public class TreeDiffRecursiveProcedure {
         return node;
     }
 
-    private boolean canRecurse(int currentDepth, long maxDepth) {
-        // maxDepth semantics (shifted by 1):
-        // 0 = compare nodes themselves (handled at entry, never reaches here)
-        // 1 = immediate children only (no recursion)
-        // 2 = children + grandchildren
-        // -1 = unlimited
-        return maxDepth == -1 || currentDepth < maxDepth - 1;
+    private boolean shouldRecurse(Change change, long maxDepth) {
+        // max_depth: 0 = compare the nodes themselves (handled at entry), 1 = immediate children only, -1 = unlimited
+        if ((maxDepth != -1 && change.depth >= maxDepth) || !isRecursableLabel(change.label)) {
+            return false;
+        }
+        return switch (change.status) {
+            case UNCHANGED -> false; // children are guaranteed identical by hash
+            case MOD -> true;
+            // An empty directory or registry key has no descendant to stand for it, so it is reported itself
+            case NEW -> change.diffee.hasRelationship(Direction.OUTGOING);
+            case DEL -> change.base.hasRelationship(Direction.OUTGOING);
+        };
     }
 
     private boolean isRecursableLabel(String type) {
@@ -245,8 +242,7 @@ public class TreeDiffRecursiveProcedure {
                     info.computeIfAbsent(name, key -> new ArrayList<>(1)).add(new NodeInfo(
                             child,
                             childLabel,
-                            (String) child.getProperty("hash"),
-                            child.getAllProperties()));
+                            (String) child.getProperty("hash")));
                 }
             } catch (Exception e) {
                 log.error("Error collecting node info: " + e.getMessage() +
@@ -262,18 +258,11 @@ public class TreeDiffRecursiveProcedure {
         return info;
     }
 
-    private static class NodeInfo {
-        Node node;
-        String label;
-        String hash;
-        Map<String, Object> properties;
+    private record NodeInfo(Node node, String label, String hash) {
+    }
 
-        NodeInfo(Node node, String type, String hash, Map<String, Object> properties) {
-            this.node = node;
-            this.label = type;
-            this.hash = hash;
-            this.properties = properties;
-        }
+    // One pair of children still to be reported; depth is 1 for the children of the nodes being compared
+    private record Change(DiffStatus status, String label, Node base, Node diffee, String path, int depth) {
     }
 
     public static class DiffResult {

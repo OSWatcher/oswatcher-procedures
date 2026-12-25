@@ -321,6 +321,45 @@ class TreeDiffRecursiveProcedureTest {
         }
     }
 
+    @Test
+    void veryDeepTree_doesNotOverflowTheStack() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            int depth = 5000;
+            session.run("CREATE INDEX tree_hash IF NOT EXISTS FOR (t:Tree) ON (t.hash)").consume();
+            session.run("CALL db.awaitIndexes()").consume();
+            session.run("UNWIND range(0, $depth) AS i CREATE (:Tree {hash: 'deep' + i})", Map.of("depth", depth))
+                    .consume();
+            session.run("""
+                    UNWIND range(1, $depth) AS i
+                    MATCH (parent:Tree {hash: 'deep' + (i - 1)}), (child:Tree {hash: 'deep' + i})
+                    CREATE (parent)-[:HAS_CHILD_TREE {name: 'd'}]->(child)
+                    """, Map.of("depth", depth)).consume();
+
+            assertThat(diffTypes(session, null, "deep0")).containsExactly("NEW Tree " + "/d".repeat(depth));
+        }
+    }
+
+    @Test
+    void rows_areInDepthFirstNameOrder() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            session.run("""
+                    CREATE (root:Tree {hash: 'order'}), (a:Tree {hash: 'order_a'}),
+                           (root)-[:HAS_CHILD_BLOB {name: 'c'}]->(:Blob {hash: 'order_c'}),
+                           (root)-[:HAS_CHILD_TREE {name: 'a'}]->(a),
+                           (root)-[:HAS_CHILD_BLOB {name: 'b'}]->(:Blob {hash: 'order_b'}),
+                           (a)-[:HAS_CHILD_BLOB {name: 'z'}]->(:Blob {hash: 'order_z'}),
+                           (a)-[:HAS_CHILD_BLOB {name: 'y'}]->(:Blob {hash: 'order_y'})
+                    """).consume();
+
+            assertThat(diffTypes(session, null, "order"))
+                    .containsExactly("NEW Blob /a/y", "NEW Blob /a/z", "NEW Blob /b", "NEW Blob /c");
+        }
+    }
+
     private static List<String> diffHashes(Session session, String base, String diffee) {
         return session.run("""
                 CALL oswatcher.diffTreesRecursive('Blob', $base, $diffee, '/', ['Struct'], 1, false,
