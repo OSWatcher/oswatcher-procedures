@@ -29,12 +29,7 @@ Sources are in `src/main/java/io/oswatcher/`, tests in `src/test/java/io/oswatch
 
 | Name | File | Use |
 |---|---|---|
-| `oswatcher.diffTreesRecursive` | `TreeDiffRecursiveProcedure.java` | The real one. Called by `graphql-api`, `src/queries.ts` |
-| `oswatcher.treeDiff` | `TreeDiffProcedure.java` | Older one-level `Tree` diff, no known caller |
-| `oswatcher.getRelationshipTypes` | `GetRelationshipTypes.java` | Template example |
-| `oswatcher.allnodes` | `EntityResultExample.java` | Template example |
-| `travers.findCoActors` | `TraverseDemo.java` | Template example |
-| `Join`, `Last` (functions) | `Join.java`, `Last.java` | Template examples |
+| `oswatcher.diffTreesRecursive` | `TreeDiffRecursiveProcedure.java` | Called by `graphql-api`, `src/queries.ts` |
 
 Signature, `max_depth` and `status_filter` values, and examples: [README.adoc](README.adoc).
 
