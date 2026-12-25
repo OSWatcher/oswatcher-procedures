@@ -15,8 +15,8 @@ Recursively diffs two nodes in the OSWatcher merkle graph, yielding per-node cha
 ----
 CALL oswatcher.diffTreesRecursive(
     parent_label,       // String:       node label to traverse (e.g. 'Tree', 'Blob')
-    base,               // String|null:  hash of the base node
-    diffee,             // String|null:  hash of the diffee node
+    base,               // String|null:  hash of the base node (null = absent; an unknown hash fails)
+    diffee,             // String|null:  hash of the diffee node (null = absent; an unknown hash fails)
     base_path,          // String:       starting path prefix (e.g. '/')
     filter,             // List<String>: child labels to include (empty = all)
     max_depth,          // Long:         depth limit (-1 = unlimited)
