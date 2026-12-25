@@ -11,8 +11,10 @@ import org.neo4j.driver.GraphDatabase;
 import org.neo4j.driver.Record;
 import org.neo4j.driver.Session;
 import org.neo4j.driver.Values;
+import org.neo4j.graphdb.Label;
 import org.neo4j.harness.Neo4j;
 import org.neo4j.harness.Neo4jBuilders;
+import org.neo4j.logging.NullLog;
 
 import java.util.Collections;
 import java.util.List;
@@ -318,6 +320,66 @@ class TreeDiffRecursiveProcedureTest {
                     CREATE (new)-[:HAS_STRUCT {name: 'context'}]->(:Struct {hash: 'dup_f'})
                     """).consume();
             assertThat(diffHashes(session, "dup4", "dup5")).containsExactly("MOD dup_d dup_f", "MOD dup_e dup_g");
+        }
+    }
+
+    @Test
+    void veryDeepTree_doesNotOverflowTheStack() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            int depth = 5000;
+            session.run("CREATE INDEX tree_hash IF NOT EXISTS FOR (t:Tree) ON (t.hash)").consume();
+            session.run("CALL db.awaitIndexes()").consume();
+            session.run("UNWIND range(0, $depth) AS i CREATE (:Tree {hash: 'deep' + i})", Map.of("depth", depth))
+                    .consume();
+            session.run("""
+                    UNWIND range(1, $depth) AS i
+                    MATCH (parent:Tree {hash: 'deep' + (i - 1)}), (child:Tree {hash: 'deep' + i})
+                    CREATE (parent)-[:HAS_CHILD_TREE {name: 'd'}]->(child)
+                    """, Map.of("depth", depth)).consume();
+
+            assertThat(diffTypes(session, null, "deep0")).containsExactly("NEW Tree " + "/d".repeat(depth));
+        }
+    }
+
+    @Test
+    void rows_areInDepthFirstNameOrder() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            session.run("""
+                    CREATE (root:Tree {hash: 'order'}), (a:Tree {hash: 'order_a'}),
+                           (root)-[:HAS_CHILD_BLOB {name: 'c'}]->(:Blob {hash: 'order_c'}),
+                           (root)-[:HAS_CHILD_TREE {name: 'a'}]->(a),
+                           (root)-[:HAS_CHILD_BLOB {name: 'b'}]->(:Blob {hash: 'order_b'}),
+                           (a)-[:HAS_CHILD_BLOB {name: 'z'}]->(:Blob {hash: 'order_z'}),
+                           (a)-[:HAS_CHILD_BLOB {name: 'y'}]->(:Blob {hash: 'order_y'})
+                    """).consume();
+
+            assertThat(diffTypes(session, null, "order"))
+                    .containsExactly("NEW Blob /a/y", "NEW Blob /a/z", "NEW Blob /b", "NEW Blob /c");
+        }
+    }
+
+    @Test
+    void rows_areReadOnlyWhenConsumed() {
+        var db = embeddedDatabaseServer.defaultDatabaseService();
+        db.executeTransactionally("""
+                CREATE (root:Tree {hash: 'lazy'}), (root)-[:HAS_CHILD_BLOB {name: 'a'}]->(:Blob {hash: 'lazy_a'}),
+                       (root)-[:HAS_CHILD_BLOB {name: 'b'}]->(:Blob {hash: 'lazy_b'})
+                """);
+        try (var tx = db.beginTx()) {
+            var procedure = new TreeDiffRecursiveProcedure();
+            procedure.tx = tx;
+            procedure.log = NullLog.getInstance();
+            var rows = procedure.diffTreesRecursive("Tree", null, "lazy", "/", List.of(), -1, false, List.of())
+                    .iterator();
+            assertThat(rows.next().path).isEqualTo("/a");
+
+            // A row already built would not see this
+            tx.findNode(Label.label("Blob"), "hash", "lazy_b").setProperty("changed", true);
+            assertThat(rows.next().new_props).containsEntry("changed", true);
         }
     }
 
