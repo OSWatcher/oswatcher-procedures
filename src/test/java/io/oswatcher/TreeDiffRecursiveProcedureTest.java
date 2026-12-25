@@ -236,11 +236,35 @@ class TreeDiffRecursiveProcedureTest {
         }
     }
 
+    @Test
+    void childlessNodes_reportedWithoutIntermediates() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            session.run("""
+                    CREATE (:Tree {hash: 'no_dir'}),
+                           (:Tree {hash: 'empty_dir'})-[:HAS_CHILD_TREE {name: 'empty'}]->(:Tree {hash: 'empty'}),
+                           (:Struct {hash: 'struct1'})-[:HAS_FIELD {name: 'Flink'}]->(:StructField {hash: 'field1'}),
+                           (:Struct {hash: 'struct2'})-[:HAS_FIELD {name: 'Flink'}]->(:StructField {hash: 'field2'})
+                    """).consume();
+
+            assertThat(diffTypes(session, "no_dir", "empty_dir")).containsExactly("NEW Tree /empty");
+            assertThat(diffTypes(session, "empty_dir", "no_dir")).containsExactly("DEL Tree /empty");
+            assertThat(diffTypes(session, "Struct", "struct1", "struct2", List.of("StructField")))
+                    .containsExactly("MOD StructField /Flink");
+        }
+    }
+
     private static List<String> diffTypes(Session session, String base, String diffee) {
+        return diffTypes(session, "Tree", base, diffee, List.of("Blob"));
+    }
+
+    private static List<String> diffTypes(Session session, String label, String base, String diffee,
+            List<String> filter) {
         return session.run("""
-                CALL oswatcher.diffTreesRecursive('Tree', $base, $diffee, '/', ['Blob'], -1, false, [])
+                CALL oswatcher.diffTreesRecursive($label, $base, $diffee, '/', $filter, -1, false, [])
                 YIELD status, type, path
                 RETURN status + ' ' + type + ' ' + path AS row
-                """, Map.of("base", base, "diffee", diffee)).list(r -> r.get("row").asString());
+                """, Map.of("label", label, "base", base, "diffee", diffee, "filter", filter)).list(r -> r.get("row").asString());
     }
 }

@@ -44,9 +44,9 @@ Signature, `max_depth` and `status_filter` values, and examples: [README.adoc](R
   parent's label", not "all": a `Tree` diff with `[]` never reports a `Blob`. Pass `['Tree', 'Blob']`
   for filesystems, `['WinRegKey', 'WinRegValue']` for the registry.
 - A `null` `filter` fails unless `max_depth` is 0. Pass a list.
-- Recursion enters `Tree`, `WinRegKey`, `Struct` and `StructField`. With `with_intermediates = false`,
-  a node it enters is not reported itself, so use `max_depth = 1` to list changed `Struct` or
-  `StructField` nodes.
+- Recursion enters `Tree`, `WinRegKey` and `Struct`. With `with_intermediates = false`, a node it enters
+  is not reported itself, so use `max_depth = 1` to list changed `Struct` nodes. A new or deleted node
+  without children (empty directory, empty registry key) is always reported.
 - Children are matched by the relationship's `name` property. It must be unique per parent and label
   filter: a duplicate overwrites the first.
 - A child without a `hash`, or a relationship without a `name`, is skipped with an error in the Neo4j
