@@ -8,7 +8,6 @@ import org.neo4j.procedure.*;
 import org.neo4j.logging.Log;
 import java.util.*;
 import java.util.stream.Stream;
-import java.nio.file.Paths;
 
 enum DiffStatus {
     NEW, MOD, DEL, UNCHANGED;
@@ -95,7 +94,8 @@ public class TreeDiffRecursiveProcedure {
         for (String name : allKeys) {
             NodeInfo baseInfo = baseEntries.get(name);
             NodeInfo diffeeInfo = diffeeEntries.get(name);
-            String currentPath = Paths.get(path, name).toString();
+            // Not java.nio.file.Paths: registry names are free text, and it would alter "http://x/" or reject a NUL
+            String currentPath = path.endsWith("/") ? path + name : path + "/" + name;
 
             if (baseInfo == null || diffeeInfo == null || !baseInfo.label.equals(diffeeInfo.label)) {
                 // A different label is a replaced node: the old one is gone, the new one appeared
