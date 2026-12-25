@@ -45,7 +45,7 @@ Signature, `max_depth` and `status_filter` values, and examples: [README.adoc](R
 - Recursion enters `Tree`, `WinRegKey` and `Struct`. With `with_intermediates = false`, a node it enters
   is not reported itself, so use `max_depth = 1` to list changed `Struct` nodes. A new or deleted node
   without children (empty directory, empty registry key) is always reported.
-- Children are matched by the relationship's `name` property. It must be unique per parent and label
-  filter: a duplicate overwrites the first.
+- Children are matched by the relationship's `name` property. When a name repeats under one parent,
+  identical nodes are paired first, then nodes of the same label in hash order.
 - A relationship without a `name` (`HAS_MIME_TYPE`) is not a child and is ignored. A child without a
   `hash` is skipped with an error in the Neo4j log; the call still succeeds.

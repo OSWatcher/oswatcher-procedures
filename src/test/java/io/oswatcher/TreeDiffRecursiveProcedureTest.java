@@ -292,6 +292,34 @@ class TreeDiffRecursiveProcedureTest {
         }
     }
 
+    @Test
+    void duplicateNames_pairIdenticalNodesFirst() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            // Binaries dup1 and dup2 each have two structs called "context"; dup_b is in all three binaries
+            session.run("""
+                    CREATE (one:Blob {hash: 'dup1'}), (two:Blob {hash: 'dup2'}), (three:Blob {hash: 'dup3'}),
+                           (a:Struct {hash: 'dup_a'}), (b:Struct {hash: 'dup_b'}), (c:Struct {hash: 'dup_c'}),
+                           (one)-[:HAS_STRUCT {name: 'context'}]->(a), (one)-[:HAS_STRUCT {name: 'context'}]->(b),
+                           (two)-[:HAS_STRUCT {name: 'context'}]->(b), (two)-[:HAS_STRUCT {name: 'context'}]->(c),
+                           (three)-[:HAS_STRUCT {name: 'context'}]->(b)
+                    """).consume();
+
+            assertThat(diffHashes(session, "dup1", "dup2")).containsExactly("UNCHANGED dup_b dup_b", "MOD dup_a dup_c");
+            assertThat(diffHashes(session, "dup1", "dup3")).containsExactly("UNCHANGED dup_b dup_b", "DEL dup_a -");
+        }
+    }
+
+    private static List<String> diffHashes(Session session, String base, String diffee) {
+        return session.run("""
+                CALL oswatcher.diffTreesRecursive('Blob', $base, $diffee, '/', ['Struct'], 1, false,
+                    ['NEW', 'MOD', 'DEL', 'UNCHANGED'])
+                YIELD status, old_props, new_props
+                RETURN status + ' ' + coalesce(old_props.hash, '-') + ' ' + coalesce(new_props.hash, '-') AS row
+                """, Map.of("base", base, "diffee", diffee)).list(r -> r.get("row").asString());
+    }
+
     private static List<String> diffTypes(Session session, String base, String diffee) {
         return diffTypes(session, "Tree", base, diffee, List.of("Blob"));
     }
