@@ -10,6 +10,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.neo4j.driver.GraphDatabase;
 import org.neo4j.driver.Record;
 import org.neo4j.driver.Session;
+import org.neo4j.driver.Values;
 import org.neo4j.harness.Neo4j;
 import org.neo4j.harness.Neo4jBuilders;
 
@@ -255,6 +256,24 @@ class TreeDiffRecursiveProcedureTest {
         }
     }
 
+    @Test
+    void emptyOrNullFilter_includesAllNamedChildren() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            session.run("""
+                    CREATE (:Tree {hash: 'all_old'})-[:HAS_CHILD_BLOB {name: 'f'}]->(:Blob {hash: 'all_f1'}),
+                           (:Tree {hash: 'all_new'})-[:HAS_CHILD_BLOB {name: 'f'}]->(b:Blob {hash: 'all_f2'}),
+                           (b)-[:HAS_SYMBOL {name: 'main'}]->(:Symbol {hash: 'all_main'}),
+                           (b)-[:HAS_MIME_TYPE]->(:MimeType {mime: 'text/plain'})
+                    """).consume();
+
+            assertThat(diffTypes(session, "Tree", "all_old", "all_new", List.of())).containsExactly("MOD Blob /f");
+            assertThat(diffTypes(session, "Tree", "all_old", "all_new", null)).containsExactly("MOD Blob /f");
+            assertThat(diffTypes(session, "Blob", "all_f1", "all_f2", List.of())).containsExactly("NEW Symbol /main");
+        }
+    }
+
     private static List<String> diffTypes(Session session, String base, String diffee) {
         return diffTypes(session, "Tree", base, diffee, List.of("Blob"));
     }
@@ -265,6 +284,6 @@ class TreeDiffRecursiveProcedureTest {
                 CALL oswatcher.diffTreesRecursive($label, $base, $diffee, '/', $filter, -1, false, [])
                 YIELD status, type, path
                 RETURN status + ' ' + type + ' ' + path AS row
-                """, Map.of("label", label, "base", base, "diffee", diffee, "filter", filter)).list(r -> r.get("row").asString());
+                """, Values.parameters("label", label, "base", base, "diffee", diffee, "filter", filter)).list(r -> r.get("row").asString());
     }
 }

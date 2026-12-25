@@ -18,7 +18,7 @@ CALL oswatcher.diffTreesRecursive(
     base,               // String|null:  hash of the base node (null = absent; an unknown hash fails)
     diffee,             // String|null:  hash of the diffee node (null = absent; an unknown hash fails)
     base_path,          // String:       starting path prefix (e.g. '/')
-    filter,             // List<String>: child labels to include (empty = all)
+    filter,             // List<String>: child labels to include (empty or null = all)
     max_depth,          // Long:         depth limit (-1 = unlimited)
     with_intermediates, // Boolean:      include intermediate nodes
     status_filter       // List<String>: filter by status (empty = all except UNCHANGED)

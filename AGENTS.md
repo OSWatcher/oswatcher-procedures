@@ -40,14 +40,12 @@ Signature, `max_depth` and `status_filter` values, and examples: [README.adoc](R
 
 ## `diffTreesRecursive` gotchas
 
-- `parent_label` is always added to `filter`. An empty `filter` therefore means "only children with the
-  parent's label", not "all": a `Tree` diff with `[]` never reports a `Blob`. Pass `['Tree', 'Blob']`
-  for filesystems, `['WinRegKey', 'WinRegValue']` for the registry.
-- A `null` `filter` fails unless `max_depth` is 0. Pass a list.
+- An empty or `null` `filter` means all children. `parent_label` is added to any other `filter`, so
+  `['Blob']` on a `Tree` returns directories too.
 - Recursion enters `Tree`, `WinRegKey` and `Struct`. With `with_intermediates = false`, a node it enters
   is not reported itself, so use `max_depth = 1` to list changed `Struct` nodes. A new or deleted node
   without children (empty directory, empty registry key) is always reported.
 - Children are matched by the relationship's `name` property. It must be unique per parent and label
   filter: a duplicate overwrites the first.
-- A child without a `hash`, or a relationship without a `name`, is skipped with an error in the Neo4j
-  log. The call still succeeds.
+- A relationship without a `name` (`HAS_MIME_TYPE`) is not a child and is ignored. A child without a
+  `hash` is skipped with an error in the Neo4j log; the call still succeeds.
