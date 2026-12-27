@@ -33,6 +33,20 @@ class TreeDiffRecursiveProcedureTest {
         this.embeddedDatabaseServer = Neo4jBuilders.newInProcessBuilder()
                 .withProcedure(TreeDiffRecursiveProcedure.class)
                 .build();
+        embeddedDatabaseServer.defaultDatabaseService().executeTransactionally("""
+                CREATE (:Manifest {name: 'symbols', version: 1, json: $symbols}),
+                       (:Manifest {name: 'toy', version: 1, json: $toy})
+                """, Map.of("symbols", """
+                {"kinds": {"Symbol": {}, "Struct": {}, "StructField": {}},
+                 "edges": [{"from": "Blob", "rel": "HAS_SYMBOL", "to": "Symbol"},
+                           {"from": "Blob", "rel": "HAS_STRUCT", "to": "Struct"},
+                           {"from": "Struct", "rel": "HAS_FIELD", "to": "StructField"}]}
+                """, "toy", """
+                {"kinds": {"Galaxy": {}, "Star": {}, "Planet": {}},
+                 "edges": [{"from": "Blob", "rel": "SHOWS", "to": "Galaxy"},
+                           {"from": "Galaxy", "rel": "HOLDS", "to": "Star"},
+                           {"from": "Star", "rel": "ORBITED_BY", "to": "Planet"}]}
+                """));
     }
 
     @AfterAll
@@ -273,6 +287,58 @@ class TreeDiffRecursiveProcedureTest {
             assertThat(diffTypes(session, "Tree", "all_old", "all_new", List.of())).containsExactly("MOD Blob /f");
             assertThat(diffTypes(session, "Tree", "all_old", "all_new", null)).containsExactly("MOD Blob /f");
             assertThat(diffTypes(session, "Blob", "all_f1", "all_f2", List.of())).containsExactly("NEW Symbol /main");
+        }
+    }
+
+    @Test
+    void inventedKinds_areFollowedAsDeepAsTheyGo() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            // Two versions of one resource: "sol" goes from container to leaf, "vega" from leaf to container
+            session.run("""
+                    CREATE (dir1:Tree {hash: 'sky1'})-[:HAS_CHILD_BLOB {name: 'sky'}]->(old:Blob {hash: 'sky_f1'}),
+                           (dir2:Tree {hash: 'sky2'})-[:HAS_CHILD_BLOB {name: 'sky'}]->(new:Blob {hash: 'sky_f2'}),
+                           (old)-[:SHOWS {name: 'milky'}]->(g1:Galaxy {hash: 'g1'}),
+                           (new)-[:SHOWS {name: 'milky'}]->(g2:Galaxy {hash: 'g2'}),
+                           (g1)-[:HOLDS {name: 'mira'}]->(m1:Star {hash: 'm1'}),
+                           (g2)-[:HOLDS {name: 'mira'}]->(m2:Star {hash: 'm2'}),
+                           (m1)-[:ORBITED_BY {name: 'b'}]->(:Planet {hash: 'b1'}),
+                           (m2)-[:ORBITED_BY {name: 'b'}]->(:Planet {hash: 'b2'}),
+                           (m2)-[:ORBITED_BY {name: 'c'}]->(:Planet {hash: 'c'}),
+                           (g1)-[:HOLDS {name: 'sol'}]->(:Star {hash: 's1'})
+                               -[:ORBITED_BY {name: 'earth'}]->(:Planet {hash: 'earth'}),
+                           (g2)-[:HOLDS {name: 'sol'}]->(:Planet {hash: 's2'}),
+                           (g1)-[:HOLDS {name: 'vega'}]->(:Planet {hash: 'v1'}),
+                           (g2)-[:HOLDS {name: 'vega'}]->(:Star {hash: 'v2'})
+                               -[:ORBITED_BY {name: 'd'}]->(:Planet {hash: 'd'})
+                    """).consume();
+
+            var expected = List.of("MOD Planet /milky/mira/b", "NEW Planet /milky/mira/c", "DEL Planet /milky/sol/earth",
+                    "NEW Planet /milky/sol", "DEL Planet /milky/vega", "NEW Planet /milky/vega/d");
+            assertThat(diffTypes(session, "Blob", "sky_f1", "sky_f2", List.of()))
+                    .containsExactlyElementsOf(expected);
+            // From the directory the file is a leaf, whatever the filter names: its resources are another diff
+            assertThat(diffTypes(session, "Tree", "sky1", "sky2", List.of())).containsExactly("MOD Blob /sky");
+            assertThat(diffTypes(session, "Tree", "sky1", "sky2", List.of("Blob", "Galaxy", "Star", "Planet")))
+                    .containsExactly("MOD Blob /sky");
+        }
+    }
+
+    @Test
+    void undeclaredKinds_areFollowed() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            session.run("""
+                    CREATE (:Shelf {hash: 'shelf1'})-[:CARRIES {name: 'box'}]->(:Box {hash: 'box1'})
+                               -[:WRAPS {name: 'toy'}]->(:Toy {hash: 'toy1'})-[:HAS_PART {name: 'leg'}]->(:Part {hash: 'leg1'}),
+                           (:Shelf {hash: 'shelf2'})-[:CARRIES {name: 'box'}]->(:Box {hash: 'box2'})
+                               -[:WRAPS {name: 'toy'}]->(:Toy {hash: 'toy2'})-[:HAS_PART {name: 'leg'}]->(:Part {hash: 'leg2'})
+                    """).consume();
+
+            assertThat(diffTypes(session, "Shelf", "shelf1", "shelf2", List.of()))
+                    .containsExactly("MOD Part /box/toy/leg");
         }
     }
 

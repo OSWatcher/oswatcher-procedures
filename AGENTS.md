@@ -37,9 +37,13 @@ Signature, `max_depth` and `status_filter` values, and examples: [README.adoc](R
 
 - An empty or `null` `filter` means all children. `parent_label` is added to any other `filter`, so
   `['Blob']` on a `Tree` returns directories too.
-- Recursion enters `Tree`, `WinRegKey` and `Struct`. With `with_intermediates = false`, a node it enters
-  is not reported itself, so use `max_depth = 1` to list changed `Struct` nodes. A new or deleted node
-  without children (empty directory, empty registry key) is always reported.
+- Recursion enters every changed node that has children (named edge, `hash` on the child), whatever its label.
+  With `with_intermediates = false`, a node it enters is not reported itself, so use `max_depth = 1` to list
+  changed `Struct` nodes. A changed node without children (file, empty directory) is always reported.
+- Entry points (`Blob` to `Symbol`, `Struct`, `WinRegKey`) are followed only from the node the call starts on.
+  Below it they are not, whatever the `filter`. They are read from the `(:Manifest {name, json})` nodes: an edge
+  whose `from` is not a kind of the same manifest. **Without `Manifest` nodes, a filesystem diff with an empty
+  filter descends into every changed binary.**
 - Children are matched by the relationship's `name` property. When a name repeats under one parent,
   identical nodes are paired first, then nodes of the same label in hash order.
 - A relationship without a `name` (`HAS_MIME_TYPE`) is not a child and is ignored. A child without a

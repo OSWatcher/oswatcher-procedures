@@ -3,6 +3,9 @@
 
 package io.oswatcher;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.neo4j.graphdb.*;
 import org.neo4j.procedure.*;
 import org.neo4j.logging.Log;
@@ -25,6 +28,8 @@ enum DiffStatus {
 }
 
 public class TreeDiffRecursiveProcedure {
+
+    private static final ObjectMapper JSON = new ObjectMapper(); // Jackson comes with Neo4j
 
     @Context
     public Transaction tx;
@@ -72,20 +77,24 @@ public class TreeDiffRecursiveProcedure {
             return Stream.empty();
         }
 
+        Map<String, Set<String>> entryPoints = loadEntryPoints();
+
         // Depth-first walk that computes one row at a time. Diffs of whole images have hundreds of thousands of rows:
         // they must not be held in memory, and the depth of the tree must not be limited by the Java stack.
         Deque<Change> pending = new ArrayDeque<>();
-        pushChildren(pending, base, diffee, basePath, 1, effectiveFilter);
+        // The caller chose this node, so all its children count, entry points included
+        pushChildren(pending, base, diffee, basePath, 1, effectiveFilter, Set.of());
         return StreamSupport.stream(new Spliterators.AbstractSpliterator<DiffResult>(Long.MAX_VALUE,
                 Spliterator.ORDERED | Spliterator.NONNULL) {
             @Override
             public boolean tryAdvance(Consumer<? super DiffResult> action) {
                 while (!pending.isEmpty()) {
                     Change change = pending.pop();
-                    boolean recurse = shouldRecurse(change, maxDepth);
+                    Set<String> skippedTypes = entryPoints.getOrDefault(change.label, Set.of());
+                    boolean recurse = shouldRecurse(change, maxDepth, skippedTypes);
                     if (recurse) {
                         pushChildren(pending, change.base, change.diffee, change.path, change.depth + 1,
-                                effectiveFilter);
+                                effectiveFilter, skippedTypes);
                     }
                     if ((withIntermediates || !recurse) && shouldIncludeStatus(change.status, effectiveStatusFilter)) {
                         action.accept(new DiffResult(change.status.name(), change.label, change.path,
@@ -99,11 +108,56 @@ public class TreeDiffRecursiveProcedure {
         }, false);
     }
 
+    // Relationship types, per label, that attach an extracted resource to a node that does not own it (a file's symbols).
+    // A manifest declares one as an edge whose "from" is not one of its own kinds.
+    private Map<String, Set<String>> loadEntryPoints() {
+        Map<String, Set<String>> entryPoints = new HashMap<>();
+        Map<String, Set<String>> ownEdges = new HashMap<>();
+        try (ResourceIterator<Node> manifests = tx.findNodes(Label.label("Manifest"))) {
+            while (manifests.hasNext()) {
+                Node node = manifests.next();
+                JsonNode manifest;
+                try {
+                    manifest = JSON.readTree((String) node.getProperty("json"));
+                } catch (JsonProcessingException e) {
+                    throw new IllegalStateException("Invalid JSON in manifest " + node.getProperty("name", null), e);
+                }
+                for (JsonNode edge : manifest.path("edges")) {
+                    String from = edge.path("from").asText();
+                    (manifest.path("kinds").has(from) ? ownEdges : entryPoints)
+                            .computeIfAbsent(from, key -> new HashSet<>()).add(edge.path("rel").asText());
+                }
+            }
+        }
+        // A type that also links a kind to its own children must stay followed, or their changes would be lost
+        entryPoints.forEach((from, types) -> types.removeAll(ownEdges.getOrDefault(from, Set.of())));
+        return entryPoints;
+    }
+
+    // To be closed by the caller
+    private static Stream<Relationship> outgoing(Node node, Set<String> skippedTypes) {
+        if (skippedTypes.isEmpty()) {
+            return node.getRelationships(Direction.OUTGOING).iterator().stream();
+        }
+        // Selected by type rather than read and dropped: a binary can have tens of thousands of symbols
+        List<RelationshipType> types = new ArrayList<>();
+        for (RelationshipType type : node.getRelationshipTypes()) {
+            if (!skippedTypes.contains(type.name())) {
+                types.add(type);
+            }
+        }
+        return types.isEmpty()
+                ? Stream.empty()
+                : node.getRelationships(Direction.OUTGOING, types.toArray(RelationshipType[]::new)).iterator().stream();
+    }
+
     // Pairs the children of two nodes (either may be null) and pushes them so that they pop in name order
     private void pushChildren(Deque<Change> pending, Node base, Node diffee, String path, int depth,
-            List<String> filter) {
-        Map<String, List<NodeInfo>> baseEntries = base != null ? collectNodeInfo(base, filter) : new HashMap<>();
-        Map<String, List<NodeInfo>> diffeeEntries = diffee != null ? collectNodeInfo(diffee, filter) : new HashMap<>();
+            List<String> filter, Set<String> skippedTypes) {
+        Map<String, List<NodeInfo>> baseEntries = base != null
+                ? collectNodeInfo(base, filter, skippedTypes) : new HashMap<>();
+        Map<String, List<NodeInfo>> diffeeEntries = diffee != null
+                ? collectNodeInfo(diffee, filter, skippedTypes) : new HashMap<>();
 
         // Create a TreeSet to store all keys in sorted order
         Set<String> allKeys = new TreeSet<>(baseEntries.keySet());
@@ -168,22 +222,22 @@ public class TreeDiffRecursiveProcedure {
         return node;
     }
 
-    private boolean shouldRecurse(Change change, long maxDepth) {
+    private static boolean shouldRecurse(Change change, long maxDepth, Set<String> skippedTypes) {
         // max_depth: 0 = compare the nodes themselves (handled at entry), 1 = immediate children only, -1 = unlimited
-        if ((maxDepth != -1 && change.depth >= maxDepth) || !isRecursableLabel(change.label)) {
-            return false;
+        if ((maxDepth != -1 && change.depth >= maxDepth) || change.status == DiffStatus.UNCHANGED) {
+            return false; // the children of unchanged nodes are guaranteed identical by hash
         }
-        return switch (change.status) {
-            case UNCHANGED -> false; // children are guaranteed identical by hash
-            case MOD -> true;
-            // An empty directory or registry key has no descendant to stand for it, so it is reported itself
-            case NEW -> change.diffee.hasRelationship(Direction.OUTGOING);
-            case DEL -> change.base.hasRelationship(Direction.OUTGOING);
-        };
+        // A node without children (file, empty directory) has no descendant to stand for it, so it is reported itself
+        return hasChildren(change.diffee, skippedTypes) || hasChildren(change.base, skippedTypes);
     }
 
-    private boolean isRecursableLabel(String type) {
-        return "Tree".equals(type) || "WinRegKey".equals(type) || "Struct".equals(type);
+    private static boolean hasChildren(Node node, Set<String> skippedTypes) {
+        if (node == null) {
+            return false;
+        }
+        try (Stream<Relationship> relationships = outgoing(node, skippedTypes)) {
+            return relationships.anyMatch(r -> r.hasProperty("name") && r.getEndNode().hasProperty("hash"));
+        }
     }
 
     private List<DiffResult> diffLeafNodes(String parentLabel, String baseHash, String diffeeHash,
@@ -227,29 +281,31 @@ public class TreeDiffRecursiveProcedure {
         return statusFilter.isEmpty() || statusFilter.contains(status);
     }
 
-    private Map<String, List<NodeInfo>> collectNodeInfo(Node root, List<String> filter) {
+    private Map<String, List<NodeInfo>> collectNodeInfo(Node root, List<String> filter, Set<String> skippedTypes) {
         Map<String, List<NodeInfo>> info = new HashMap<>();
-        for (Relationship r : root.getRelationships(Direction.OUTGOING)) {
-            if (!r.hasProperty("name")) {
-                continue; // not a child entry, e.g. Blob -> MimeType
-            }
-            Node child = r.getEndNode();
-            try {
-                String childLabel = child.getLabels().iterator().next().name();
-
-                if (filter.isEmpty() || filter.contains(childLabel)) {
-                    String name = (String) r.getProperty("name");
-                    info.computeIfAbsent(name, key -> new ArrayList<>(1)).add(new NodeInfo(
-                            child,
-                            childLabel,
-                            (String) child.getProperty("hash")));
+        try (Stream<Relationship> relationships = outgoing(root, skippedTypes)) {
+            relationships.forEach(r -> {
+                if (!r.hasProperty("name")) {
+                    return; // not a child entry, e.g. Blob -> MimeType
                 }
-            } catch (Exception e) {
-                log.error("Error collecting node info: " + e.getMessage() +
-                        ", Root node: " + root +
-                        ", Relationship type: " + r.getType().name() +
-                        ", Child node: " + child);
-            }
+                Node child = r.getEndNode();
+                try {
+                    String childLabel = child.getLabels().iterator().next().name();
+
+                    if (filter.isEmpty() || filter.contains(childLabel)) {
+                        String name = (String) r.getProperty("name");
+                        info.computeIfAbsent(name, key -> new ArrayList<>(1)).add(new NodeInfo(
+                                child,
+                                childLabel,
+                                (String) child.getProperty("hash")));
+                    }
+                } catch (Exception e) {
+                    log.error("Error collecting node info: " + e.getMessage() +
+                            ", Root node: " + root +
+                            ", Relationship type: " + r.getType().name() +
+                            ", Child node: " + child);
+                }
+            });
         }
         // Relationship order is arbitrary: sort so that the same two nodes always give the same diff
         for (List<NodeInfo> sameName : info.values()) {

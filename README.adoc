@@ -26,6 +26,8 @@ CALL oswatcher.diffTreesRecursive(
 YIELD status, type, path, old_props, new_props
 ----
 
+Recursion follows every relationship that has a `name` and leads to a node with a `hash`. Relationships that a `(:Manifest {name, version, json})` node declares as entry points (from a kind the manifest does not define, such as `Blob` to `Symbol`) are followed only from the two nodes given to the call. The graph must hold the manifests of its resources: without them, a filesystem diff also descends into the symbols, structs and registry keys of each changed file.
+
 ==== `max_depth`
 
 [cols="1,3"]
