@@ -47,7 +47,8 @@ public class TreeDiffRecursiveProcedure {
             @Name("filter") List<String> filter,
             @Name(value = "max_depth", defaultValue = "-1") long maxDepth,
             @Name(value = "with_intermediates", defaultValue = "false") boolean withIntermediates,
-            @Name(value = "status_filter", defaultValue = "[]") List<String> statusFilter) {
+            @Name(value = "status_filter", defaultValue = "[]") List<String> statusFilter,
+            @Name(value = "entry_point", defaultValue = "") String entryPoint) {
 
         // Empty means "all children"; otherwise the parent label is needed for recursion to go deeper
         List<String> effectiveFilter = filter != null ? new ArrayList<>(filter) : new ArrayList<>();
@@ -77,13 +78,25 @@ public class TreeDiffRecursiveProcedure {
             return Stream.empty();
         }
 
-        Map<String, Set<String>> entryPoints = loadEntryPoints();
+        Manifests manifests = loadManifests();
+        Map<String, Set<String>> entryPoints = manifests.entryPoints;
+        Set<String> attached = entryPoints.getOrDefault(parentLabel, Set.of());
+        Set<String> skippedAtStart;
+        if (!entryPoint.isEmpty()) {
+            if (!attached.contains(entryPoint)) {
+                throw new IllegalArgumentException(entryPoint + " is not an entry point of " + parentLabel);
+            }
+            skippedAtStart = otherTypes(entryPoint, base, diffee);
+        } else {
+            // A node is compared by its own children. One whose kind cannot have any (a file) is compared by what is
+            // attached to it: there is nothing else the caller can want from it
+            skippedAtStart = manifests.containers.contains(parentLabel) ? attached : Set.of();
+        }
 
         // Depth-first walk that computes one row at a time. Diffs of whole images have hundreds of thousands of rows:
         // they must not be held in memory, and the depth of the tree must not be limited by the Java stack.
         Deque<Change> pending = new ArrayDeque<>();
-        // The caller chose this node, so all its children count, entry points included
-        pushChildren(pending, base, diffee, basePath, 1, effectiveFilter, Set.of());
+        pushChildren(pending, base, diffee, basePath, 1, effectiveFilter, skippedAtStart);
         return StreamSupport.stream(new Spliterators.AbstractSpliterator<DiffResult>(Long.MAX_VALUE,
                 Spliterator.ORDERED | Spliterator.NONNULL) {
             @Override
@@ -108,9 +121,13 @@ public class TreeDiffRecursiveProcedure {
         }, false);
     }
 
-    // Relationship types, per label, that attach an extracted resource to a node that does not own it (a file's symbols).
-    // A manifest declares one as an edge whose "from" is not one of its own kinds.
-    private Map<String, Set<String>> loadEntryPoints() {
+    // entryPoints: relationship types, per label, that attach an extracted resource to a node that does not own it (a
+    // file's symbols). A manifest declares one as an edge whose "from" is not one of its own kinds.
+    // containers: labels that have children of their own (a directory).
+    private record Manifests(Map<String, Set<String>> entryPoints, Set<String> containers) {
+    }
+
+    private Manifests loadManifests() {
         Map<String, Set<String>> entryPoints = new HashMap<>();
         Map<String, Set<String>> ownEdges = new HashMap<>();
         try (ResourceIterator<Node> manifests = tx.findNodes(Label.label("Manifest"))) {
@@ -131,7 +148,18 @@ public class TreeDiffRecursiveProcedure {
         }
         // A type that also links a kind to its own children must stay followed, or their changes would be lost
         entryPoints.forEach((from, types) -> types.removeAll(ownEdges.getOrDefault(from, Set.of())));
-        return entryPoints;
+        return new Manifests(entryPoints, ownEdges.keySet());
+    }
+
+    private static Set<String> otherTypes(String type, Node... nodes) {
+        Set<String> others = new HashSet<>();
+        for (Node node : nodes) {
+            if (node != null) {
+                node.getRelationshipTypes().forEach(other -> others.add(other.name()));
+            }
+        }
+        others.remove(type);
+        return others;
     }
 
     // To be closed by the caller

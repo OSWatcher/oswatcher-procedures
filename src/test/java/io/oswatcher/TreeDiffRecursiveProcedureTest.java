@@ -34,9 +34,19 @@ class TreeDiffRecursiveProcedureTest {
                 .withProcedure(TreeDiffRecursiveProcedure.class)
                 .build();
         embeddedDatabaseServer.defaultDatabaseService().executeTransactionally("""
-                CREATE (:Manifest {name: 'symbols', version: 1, json: $symbols}),
+                CREATE (:Manifest {name: 'filesystem', version: 1, json: $filesystem}),
+                       (:Manifest {name: 'permits', version: 1, json: $permits}),
+                       (:Manifest {name: 'symbols', version: 1, json: $symbols}),
                        (:Manifest {name: 'toy', version: 1, json: $toy})
-                """, Map.of("symbols", """
+                """, Map.of("filesystem", """
+                {"kinds": {"Tree": {}, "Blob": {}},
+                 "edges": [{"from": "Commit", "rel": "OWNS_FILESYSTEM", "to": "Tree"},
+                           {"from": "Tree", "rel": "HAS_CHILD_TREE", "to": "Tree"},
+                           {"from": "Tree", "rel": "HAS_CHILD_BLOB", "to": "Blob"}]}
+                """, "permits", """
+                {"kinds": {"Permit": {}},
+                 "edges": [{"from": "Tree", "rel": "HAS_PERMIT", "to": "Permit"}]}
+                """, "symbols", """
                 {"kinds": {"Symbol": {}, "Struct": {}, "StructField": {}},
                  "edges": [{"from": "Blob", "rel": "HAS_SYMBOL", "to": "Symbol"},
                            {"from": "Blob", "rel": "HAS_STRUCT", "to": "Struct"},
@@ -326,6 +336,41 @@ class TreeDiffRecursiveProcedureTest {
     }
 
     @Test
+    void entryPointOfADirectory_isFollowedOnlyWhenNamed() {
+        try (
+                var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
+                var session = driver.session()) {
+            session.run("""
+                    CREATE (old:Tree {hash: 'permit1'})-[:HAS_CHILD_TREE {name: 'bin'}]->(bin1:Tree {hash: 'permit_b1'})
+                               -[:HAS_CHILD_BLOB {name: 'su'}]->(:Blob {hash: 'permit_su1'}),
+                           (new:Tree {hash: 'permit2'})-[:HAS_CHILD_TREE {name: 'bin'}]->(bin2:Tree {hash: 'permit_b2'})
+                               -[:HAS_CHILD_BLOB {name: 'su'}]->(:Blob {hash: 'permit_su2'}),
+                           (old)-[:HAS_PERMIT {name: '/bin/su'}]->(:Permit {hash: 'permit_p1'}),
+                           (new)-[:HAS_PERMIT {name: '/bin/su'}]->(:Permit {hash: 'permit_p2'}),
+                           (bin2)-[:HAS_PERMIT {name: '/su'}]->(:Permit {hash: 'permit_p3'})
+                    """).consume();
+
+            for (var filter : List.of(List.<String>of(), List.of("Blob"), List.of("Blob", "Permit"))) {
+                assertThat(diffTypes(session, "Tree", "permit1", "permit2", filter)).as("filter " + filter)
+                        .containsExactly("MOD Blob /bin/su");
+            }
+            // The directories below the root are not part of it, although the filter always has the parent label
+            for (int maxDepth : new int[] { 1, -1 }) {
+                assertThat(session.run("""
+                        CALL oswatcher.diffTreesRecursive('Tree', 'permit1', 'permit2', '', ['Permit'], $maxDepth, false,
+                            [], 'HAS_PERMIT')
+                        YIELD status, type, path
+                        RETURN status + ' ' + type + ' ' + path AS row
+                        """, Map.of("maxDepth", maxDepth)).list(r -> r.get("row").asString()))
+                        .containsExactly("MOD Permit //bin/su");
+            }
+            assertThatThrownBy(() -> session.run("""
+                    CALL oswatcher.diffTreesRecursive('Tree', 'permit1', 'permit2', '', [], -1, false, [], 'HAS_SYMBOL')
+                    """).consume()).hasMessageContaining("HAS_SYMBOL is not an entry point of Tree");
+        }
+    }
+
+    @Test
     void undeclaredKinds_areFollowed() {
         try (
                 var driver = GraphDatabase.driver(embeddedDatabaseServer.boltURI());
@@ -439,7 +484,7 @@ class TreeDiffRecursiveProcedureTest {
             var procedure = new TreeDiffRecursiveProcedure();
             procedure.tx = tx;
             procedure.log = NullLog.getInstance();
-            var rows = procedure.diffTreesRecursive("Tree", null, "lazy", "/", List.of(), -1, false, List.of())
+            var rows = procedure.diffTreesRecursive("Tree", null, "lazy", "/", List.of(), -1, false, List.of(), "")
                     .iterator();
             assertThat(rows.next().path).isEqualTo("/a");
 

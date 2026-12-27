@@ -21,12 +21,13 @@ CALL oswatcher.diffTreesRecursive(
     filter,             // List<String>: child labels to include (empty or null = all)
     max_depth,          // Long:         depth limit (-1 = unlimited)
     with_intermediates, // Boolean:      include intermediate nodes
-    status_filter       // List<String>: filter by status (empty = all except UNCHANGED)
+    status_filter,      // List<String>: filter by status (empty = all except UNCHANGED)
+    entry_point         // String:       only compare what this relationship attaches to the two nodes (default: none)
 )
 YIELD status, type, path, old_props, new_props
 ----
 
-Recursion follows every relationship that has a `name` and leads to a node with a `hash`. Relationships that a `(:Manifest {name, version, json})` node declares as entry points (from a kind the manifest does not define, such as `Blob` to `Symbol`) are followed only from the two nodes given to the call. The graph must hold the manifests of its resources: without them, a filesystem diff also descends into the symbols, structs and registry keys of each changed file.
+Recursion follows every relationship that has a `name` and leads to a node with a `hash`. A `(:Manifest {name, version, json})` node can declare a relationship as an entry point: it attaches a resource to a node of a kind the manifest does not define, such as `Blob` to `Symbol`. Entry points are never followed below the two nodes given to the call. On these two, `entry_point` names the only one to follow. Without it, a node of a kind that has children of its own (a directory) is compared by them alone, and any other node (a file) by everything attached to it. The graph must hold the manifests of its resources: without them, a filesystem diff also descends into the symbols, structs and registry keys of each changed file.
 
 ==== `max_depth`
 
@@ -60,6 +61,10 @@ Empty list returns all statuses except `UNCHANGED`.
 ----
 // Diff symbols between two Blobs (immediate children only)
 CALL oswatcher.diffTreesRecursive('Blob', 'hash1', 'hash2', '/', ['Symbol'], 1, false, [])
+YIELD status, path, old_props, new_props
+
+// Diff what is attached to the root directory, not the files
+CALL oswatcher.diffTreesRecursive('Tree', 'hash1', 'hash2', '', [], 1, false, [], 'HAS_PRIVILEGED_FILE')
 YIELD status, path, old_props, new_props
 
 // Full recursive filesystem tree diff
